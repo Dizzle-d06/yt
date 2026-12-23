@@ -15,16 +15,14 @@
     // Relay for the LYRIQ Wallpaper Engine wallpaper.
     // Wallpaper -> relay:  { lyricCmd: 1, cmd: "load" | "seek" | "stop", id, start, t }
     // Relay -> wallpaper:  { lyricRelay: 1, ev: "ready" | "state" | "error" | "time", ... }
-    let player = null;
+    let player = null, playerReady = false, pending = null;
 
     function send(msg) {
       msg.lyricRelay = 1;
       try { window.parent.postMessage(msg, "*"); } catch (e) {}
     }
 
-    window.addEventListener("message", (e) => {
-      const m = e.data;
-      if (!m || !m.lyricCmd || !player) return;
+    function run(m) {
       if (m.cmd === "load" && m.id) {
         player.mute();
         player.loadVideoById({ videoId: m.id, startSeconds: m.start || 0, suggestedQuality: "highres" });
@@ -33,7 +31,18 @@
       } else if (m.cmd === "stop") {
         player.stopVideo();
       }
+    }
+
+    window.addEventListener("message", (e) => {
+      const m = e.data;
+      if (!m || !m.lyricCmd) return;
+      if (playerReady) run(m);
+      else if (m.cmd === "load") pending = m;   // keep the latest video until YouTube is ready
     });
+
+    // Tell the wallpaper right away that the page is up; commands are queued until YouTube is ready.
+    send({ ev: "ready" });
+    send({ ev: "state", state: -2 });           // -2 = relay page open, YouTube player still loading
 
     window.onYouTubeIframeAPIReady = () => {
       player = new YT.Player("player", {
@@ -43,8 +52,10 @@
                       iv_load_policy: 3, modestbranding: 1, playsinline: 1, cc_load_policy: 0 },
         events: {
           onReady: () => {
+            playerReady = true;
             player.mute();
-            send({ ev: "ready" });
+            send({ ev: "state", state: -3 });   // -3 = YouTube player ready
+            if (pending) { run(pending); pending = null; }
             // Still allow testing in a normal browser: .../yt/?v=VIDEO_ID
             const id = new URLSearchParams(location.search).get("v");
             if (id) player.loadVideoById(id);
@@ -63,6 +74,7 @@
 
     const s = document.createElement("script");
     s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => send({ ev: "state", state: -4 }); // -4 = could not load YouTube's player script
     document.head.appendChild(s);
   </script>
 </body>
