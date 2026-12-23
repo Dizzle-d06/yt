@@ -3,39 +3,67 @@
 <head>
   <meta charset="utf-8">
   <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>LYRIQ relay</title>
   <style>
-    html, body, iframe { margin: 0; padding: 0; width: 100%; height: 100%; border: 0; overflow: hidden; background: #000; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+    #player, iframe { width: 100%; height: 100%; border: 0; }
   </style>
 </head>
 <body>
-  <iframe id="player" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>
+  <div id="player"></div>
   <script>
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('v') || params.get('id') || params.get('videoId') || params.get('video');
-    const list = params.get('list');
-    const player = document.getElementById('player');
+    // Relay for the LYRIQ Wallpaper Engine wallpaper.
+    // Wallpaper -> relay:  { lyricCmd: 1, cmd: "load" | "seek" | "stop", id, start, t }
+    // Relay -> wallpaper:  { lyricRelay: 1, ev: "ready" | "state" | "error" | "time", ... }
+    let player = null;
 
-    function loadVideo(videoId, playlistId) {
-      if (!videoId) return;
-      let src = 'https://youtube.com' + encodeURIComponent(videoId) + '?autoplay=1&enablejsapi=1&rel=0';
-      if (playlistId) src += '&list=' + encodeURIComponent(playlistId);
-      player.src = src;
+    function send(msg) {
+      msg.lyricRelay = 1;
+      try { window.parent.postMessage(msg, "*"); } catch (e) {}
     }
 
-    if (id) {
-      loadVideo(id, list);
-    }
-
-    window.addEventListener('message', (event) => {
-      if (typeof event.data === 'string') {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.videoId || data.id) loadVideo(data.videoId || data.id, data.list);
-        } catch (e) {}
-      } else if (event.data && (event.data.videoId || event.data.id)) {
-        loadVideo(event.data.videoId || event.data.id, event.data.list);
+    window.addEventListener("message", (e) => {
+      const m = e.data;
+      if (!m || !m.lyricCmd || !player) return;
+      if (m.cmd === "load" && m.id) {
+        player.mute();
+        player.loadVideoById({ videoId: m.id, startSeconds: m.start || 0, suggestedQuality: "highres" });
+      } else if (m.cmd === "seek") {
+        player.seekTo(m.t || 0, true);
+      } else if (m.cmd === "stop") {
+        player.stopVideo();
       }
     });
+
+    window.onYouTubeIframeAPIReady = () => {
+      player = new YT.Player("player", {
+        width: "100%", height: "100%",
+        host: "https://www.youtube-nocookie.com",
+        playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, rel: 0,
+                      iv_load_policy: 3, modestbranding: 1, playsinline: 1, cc_load_policy: 0 },
+        events: {
+          onReady: () => {
+            player.mute();
+            send({ ev: "ready" });
+            // Still allow testing in a normal browser: .../yt/?v=VIDEO_ID
+            const id = new URLSearchParams(location.search).get("v");
+            if (id) player.loadVideoById(id);
+          },
+          onStateChange: (e) => {
+            send({ ev: "state", state: e.data });
+            if (e.data === YT.PlayerState.ENDED) { player.seekTo(0, true); player.playVideo(); } // loop
+          },
+          onError: (e) => send({ ev: "error", code: e.data })
+        }
+      });
+      setInterval(() => {
+        try { send({ ev: "time", t: player.getCurrentTime() || 0, d: player.getDuration() || 0 }); } catch (e) {}
+      }, 250);
+    };
+
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(s);
   </script>
 </body>
 </html>
